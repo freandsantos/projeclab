@@ -13424,11 +13424,21 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
   };
   var jhDayValue = (s) => !s ? 0 : s.status === "absent" ? 0 : s.status === "half" ? 0.5 : 1;
   var jhNewId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  /* Late / undertime: minutes × a per-minute rate (default = daily rate ÷ paid hours ÷ 60).
+     Items: things the staff member took from the store, charged to their pay. (Added 4 Dec 2026.) */
+  var jhPaidHours = (settings) => { const v = num(settings && settings.paidHours); return v > 0 ? v : 8; };
+  var jhMinRate = (rate, settings) => r2(num(rate) / jhPaidHours(settings) / 60);
+  var jhLineMinRate = (l) => l.minRate != null && l.minRate !== "" ? num(l.minRate) : jhMinRate(l.rate, null);
+  var jhItemsTotal = (l) => r2((l.items || []).reduce((s, it) => s + num(it.price) * (it.qty === "" || it.qty == null ? 1 : num(it.qty)), 0));
   var jhLineMath = (l) => {
     const gross = r2(num(l.rate) * num(l.days));
     const adj = r2((l.adjustments || []).reduce((s, a) => s + num(a.amount), 0));
-    return { gross, adj, net: r2(gross + adj) };
+    const mr = jhLineMinRate(l);
+    const late = r2(Math.max(0, num(l.lateMins)) * mr), under = r2(Math.max(0, num(l.underMins)) * mr), items = jhItemsTotal(l);
+    const ded = r2(late + under + items);
+    return { gross, adj, late, under, items, ded, net: r2(gross + adj - ded) };
   };
+  var jhMinsText = (m) => { const v = Math.round(num(m)); return v >= 60 ? Math.floor(v / 60) + " h" + (v % 60 ? " " + (v % 60) + " min" : "") : v + " min"; };
   var jhCsv = (rows) => rows.map((r) => r.map((c) => { const s = String(c == null ? "" : c); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(",")).join("\n");
   var jhDownload = (name, text) => {
     const a = document.createElement("a");
@@ -13443,6 +13453,12 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
       const m = jhLineMath(l);
       const adj = (l.adjustments || []).filter((a) => num(a.amount) !== 0).map((a) =>
         `<tr><td>${jhEsc(a.label || (num(a.amount) < 0 ? "Deduction" : "Additional pay"))}</td><td class="n">${num(a.amount) < 0 ? "−" : ""}${peso(Math.abs(num(a.amount)))}</td></tr>`).join("");
+      const mr = jhLineMinRate(l);
+      const ded = [
+        num(l.lateMins) > 0 ? `<tr><td>Late (${jhEsc(jhMinsText(l.lateMins))} × ${peso(mr)}/min)</td><td class="n">−${peso(m.late)}</td></tr>` : "",
+        num(l.underMins) > 0 ? `<tr><td>Undertime (${jhEsc(jhMinsText(l.underMins))} × ${peso(mr)}/min)</td><td class="n">−${peso(m.under)}</td></tr>` : "",
+        ...(l.items || []).filter((it) => num(it.price) * (it.qty === "" || it.qty == null ? 1 : num(it.qty)) > 0).map((it) => { const q = it.qty === "" || it.qty == null ? 1 : num(it.qty); return `<tr><td>Item: ${jhEsc(it.label || "Item")}${q !== 1 ? " × " + q : ""}</td><td class="n">−${peso(num(it.price) * q)}</td></tr>`; })
+      ].join("");
       const pt = l.payTo || {};
       return `<section class="slip">${l.paidAt ? '<div class="stamp">PAID</div>' : ""}
         ${/^jump\s*high$/i.test(String(company).trim()) ? `<div class="logo">${jhLogoSvg(72)}</div>` : `<h1>${jhEsc(company)}</h1>`}<h2>Payslip</h2>
@@ -13450,7 +13466,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
         <table><tr><td>Days worked</td><td class="n">${r2(l.days)}</td></tr>
         <tr><td>Daily rate</td><td class="n">${peso(l.rate)}</td></tr>
         <tr class="sub"><td>Gross pay (${r2(l.days)} × ${peso(l.rate)})</td><td class="n">${peso(m.gross)}</td></tr>
-        ${adj}
+        ${adj}${ded}${m.ded > 0 ? `<tr class="sub"><td>Total deductions</td><td class="n">−${peso(m.ded)}</td></tr>` : ""}
         <tr class="net"><td>Net pay</td><td class="n">${peso(m.net)}</td></tr></table>
         <p class="pay">Paid by ${jhEsc(methodLabel(pt.method))}${pt.accountNo ? " · " + jhEsc(pt.method === "gcash" ? gcashPretty(pt.accountNo) : pt.accountNo) : ""}${l.paidAt ? " · paid " + jhEsc(longDay(l.paidAt)) : ""}${l.paidRef ? " · ref " + jhEsc(l.paidRef) : ""}</p></section>`;
     }).join("");
@@ -13467,7 +13483,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
   /* Shift editor pop-up: one shift per person per day. */
   function JhShiftEditor({ staff, date, shift, defaults, save, remove, close }) {
     const h = React.createElement;
-    const [f, setF] = useState(() => shift ? { start: shift.start || "", end: shift.end || "", status: shift.status || "work", note: shift.note || "" } : { start: defaults.start, end: defaults.end, status: "work", note: "" });
+    const [f, setF] = useState(() => shift ? { start: shift.start || "", end: shift.end || "", status: shift.status || "work", note: shift.note || "", late: shift.late ? String(shift.late) : "", under: shift.under ? String(shift.under) : "" } : { start: defaults.start, end: defaults.end, status: "work", note: "", late: "", under: "" });
     const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
     return h("div", { className: "ps-overlay", onClick: (e) => e.target === e.currentTarget && close() },
       h("div", { className: "ps-modal jh-edit", role: "dialog", "aria-modal": "true" },
@@ -13477,8 +13493,10 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
           h("label", { className: "ps-field" }, h("span", null, "Starts"), h("input", { type: "time", value: f.start, onChange: set("start") })),
           h("label", { className: "ps-field" }, h("span", null, "Ends"), h("input", { type: "time", value: f.end, onChange: set("end") })),
           h("label", { className: "ps-field" }, h("span", null, "Status"), h("select", { value: f.status, onChange: set("status") }, JH_STATUS.map(([k, l]) => h("option", { key: k, value: k }, l)))),
-          h("label", { className: "ps-field" }, h("span", null, "Note (optional)"), h("input", { value: f.note, placeholder: "e.g. inventory day", onChange: set("note") }))),
-        h("p", { className: "ps-muted jh-hint" }, "Absent = no pay for the day. Half day = half the daily rate."),
+          h("label", { className: "ps-field" }, h("span", null, "Note (optional)"), h("input", { value: f.note, placeholder: "e.g. inventory day", onChange: set("note") })),
+          f.status !== "absent" && h("label", { className: "ps-field" }, h("span", null, "Late (minutes)"), h("input", { inputMode: "numeric", value: f.late, placeholder: "0", onChange: set("late") })),
+          f.status !== "absent" && h("label", { className: "ps-field" }, h("span", null, "Undertime / left early (minutes)"), h("input", { inputMode: "numeric", value: f.under, placeholder: "0", onChange: set("under") }))),
+        h("p", { className: "ps-muted jh-hint" }, "Absent = no pay for the day. Half day = half the daily rate. Late and undertime minutes are deducted in Payroll."),
         h("div", { className: "ps-btnrow" },
           shift ? h("button", { className: "ps-btn ghost", onClick: () => { remove(); close(); } }, "Make it a day off") : h("span"),
           h("span", { className: "jh-btns" },
@@ -13503,7 +13521,11 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
     const defaults = { ...JH_DEFAULTS, ...settings };
     const saveShift = (sid, d, f) => {
       const id = "shift:" + d + ":" + sid;
-      putData(id, "shift", { id, staffId: sid, date: d, start: f.start, end: f.end, status: f.status, note: f.note.trim() });
+      const mins = (v) => f.status === "absent" ? 0 : Math.max(0, Math.round(num(v)));
+      const row = { id, staffId: sid, date: d, start: f.start, end: f.end, status: f.status, note: f.note.trim() };
+      if (mins(f.late)) row.late = mins(f.late);
+      if (mins(f.under)) row.under = mins(f.under);
+      putData(id, "shift", row);
     };
     const copyLastWeek = () => {
       let n = 0;
@@ -13526,6 +13548,8 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
       const body = [
         h("span", { key: "t", className: "jh-t" }, jhTime(x.start) + "–" + jhTime(x.end)),
         x.status !== "work" && h("span", { key: "s", className: "jh-st " + x.status }, x.status === "half" ? "Half day" : "Absent"),
+        x.status !== "absent" && num(x.late) > 0 && h("span", { key: "l", className: "jh-st late" }, "Late " + jhMinsText(x.late).replace(" min", "m")),
+        x.status !== "absent" && num(x.under) > 0 && h("span", { key: "u", className: "jh-st late" }, "Undertime " + jhMinsText(x.under).replace(" min", "m")),
         x.note && h("span", { key: "n", className: "jh-note" }, x.note)
       ];
       return admin
@@ -13551,9 +13575,10 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
         const s = mCrew.find((p) => p.id === x.staffId) || { name: "?" };
         const first = String(s.name).split(/\s+/)[0];
         const text = [h("span", { key: "d", className: "jh-dot", style: { background: s.color || JH_COLORS[0] } }), h("span", { key: "t", className: "jh-mtext" }, first + " " + jhTimeS(x.start) + "–" + jhTimeS(x.end)),
-          x.status === "half" && h("span", { key: "s", className: "jh-st half" }, "½")];
+          x.status === "half" && h("span", { key: "s", className: "jh-st half" }, "½"),
+          x.status !== "absent" && (num(x.late) > 0 || num(x.under) > 0) && h("span", { key: "l", className: "jh-st late", title: "Late / undertime" }, "⏱")];
         const cls = "jh-mchip " + x.status + (x.staffId === myStaffId ? " me" : "");
-        const title = `${s.name}: ${jhTime(x.start)} – ${jhTime(x.end)}${x.status === "half" ? " (half day)" : x.status === "absent" ? " (absent)" : ""}${x.note ? " · " + x.note : ""}`;
+        const title = `${s.name}: ${jhTime(x.start)} – ${jhTime(x.end)}${x.status === "half" ? " (half day)" : x.status === "absent" ? " (absent)" : ""}${x.status !== "absent" && num(x.late) > 0 ? " · late " + jhMinsText(x.late) : ""}${x.status !== "absent" && num(x.under) > 0 ? " · undertime " + jhMinsText(x.under) : ""}${x.note ? " · " + x.note : ""}`;
         return admin ? h("button", { key: x.id, className: cls, title, onClick: () => setEdit({ staffId: x.staffId, date: x.date }) }, text) : h("div", { key: x.id, className: cls, title }, text);
       };
       const totals = mCrew.map((s) => ({ s, n: r2(shifts.filter((x) => x.staffId === s.id && x.date >= first && x.date <= last).reduce((a, x) => a + jhDayValue(x), 0)) }));
@@ -13735,8 +13760,9 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
           h("label", { className: "ps-field" }, h("span", null, "Usual shift ends"), h("input", { type: "time", value: hours.end, onChange: (e) => setHours({ ...hours, end: e.target.value }) })),
           h("label", { className: "ps-field" }, h("span", null, "Company name on payslips and sales slips"), h("input", { value: hours.company, onChange: (e) => setHours({ ...hours, company: e.target.value }) })),
           h("label", { className: "ps-field" }, h("span", null, "Starting cash in the drawer each day (₱)"), h("input", { inputMode: "decimal", value: hours.float == null ? "" : hours.float, placeholder: "e.g. 1000", onChange: (e) => setHours({ ...hours, float: e.target.value }) })),
-          h("label", { className: "ps-field" }, h("span", null, "Warn when a size has this many pairs or fewer"), h("input", { inputMode: "numeric", value: hours.lowStock == null ? "" : hours.lowStock, placeholder: "2", onChange: (e) => setHours({ ...hours, lowStock: e.target.value }) }))),
-        h("div", { className: "ps-btnrow end" }, h("button", { className: "ps-btn", onClick: () => putData("settings", "settings", { start: hours.start, end: hours.end, company: hours.company.trim() || JH_DEFAULTS.company, float: r2(num(hours.float)), lowStock: hours.lowStock === "" || hours.lowStock == null ? 2 : Math.max(0, Math.floor(num(hours.lowStock))) }, "Store settings saved.") }, "Save settings"))),
+          h("label", { className: "ps-field" }, h("span", null, "Warn when a size has this many pairs or fewer"), h("input", { inputMode: "numeric", value: hours.lowStock == null ? "" : hours.lowStock, placeholder: "2", onChange: (e) => setHours({ ...hours, lowStock: e.target.value }) })),
+          h("label", { className: "ps-field" }, h("span", null, "Paid hours per day (for late and undertime per minute)"), h("input", { inputMode: "decimal", value: hours.paidHours == null ? "" : hours.paidHours, placeholder: "8", onChange: (e) => setHours({ ...hours, paidHours: e.target.value }) }))),
+        h("div", { className: "ps-btnrow end" }, h("button", { className: "ps-btn", onClick: () => putData("settings", "settings", { start: hours.start, end: hours.end, company: hours.company.trim() || JH_DEFAULTS.company, float: r2(num(hours.float)), lowStock: hours.lowStock === "" || hours.lowStock == null ? 2 : Math.max(0, Math.floor(num(hours.lowStock))), paidHours: num(hours.paidHours) > 0 ? r2(num(hours.paidHours)) : 8 }, "Store settings saved.") }, "Save settings"))),
       h("h3", { className: "ps-h3" }, "Other managers"),
       h("div", { className: "ps-pay-person" },
         h("p", { className: "ps-muted" }, "Logins that can manage Jumphigh but aren't on the staff list (like you)."),
@@ -13752,7 +13778,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
           } }, "Add manager"))));
   }
 
-  function JhPayroll({ staff, shifts, rates, runs, settings, me, putPay, dropPay, setToast, confirm }) {
+  function JhPayroll({ staff, shifts, rates, runs, settings, me, putPay, dropPay, setToast, confirm, cat }) {
     const h = React.createElement;
     const today = manilaDay();
     const [openId, setOpenId] = useState(null);
@@ -13771,6 +13797,9 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
       return n.half === "first" ? { from: base + "01", to: base + "15" } : n.half === "second" ? { from: base + "16", to: base + pad(last) } : { from: base + "01", to: base + pad(last) };
     };
     const countDays = (sid, from, to) => r2(shifts.filter((x) => x.staffId === sid && x.date >= from && x.date <= to).reduce((a, x) => a + jhDayValue(x), 0));
+    /* Late / undertime minutes typed on the schedule (absent days don't count). */
+    const countMins = (sid, from, to, k) => Math.round(shifts.filter((x) => x.staffId === sid && x.date >= from && x.date <= to && x.status !== "absent").reduce((a, x) => a + Math.max(0, num(x[k])), 0));
+    const [itemFor, setItemFor] = useState(null);
     /* Commission: the person's % of their net sales (after returns) in the payroll dates,
        kept as an extra line with id "commission" so a recount replaces it. */
     const salesFor = async (from, to) => { try { return await jhPos().sales(from, to); } catch (e) { setToast("Sales didn't load, so commission wasn't added: " + jhErrText(e)); return null; } };
@@ -13782,7 +13811,10 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
         const sold = r2(sales.filter((x) => x.seller_id === s.id).reduce((a, x) => a + jhSaleNet(x), 0));
         if (sold > 0) adjustments = [{ id: "commission", label: `Commission ${pct}% of ${peso(sold)} sales`, amount: r2(sold * pct / 100) }, ...adjustments];
       }
+      const late = countMins(s.id, from, to, "late"), under = countMins(s.id, from, to, "under");
       return { ...prev || {}, staffId: s.id, name: s.name, position: s.position || "", rate: r2(num(r.dailyRate)), days: countDays(s.id, from, to),
+        minRate: jhMinRate(r.dailyRate, settings),
+        lateMins: late || !prev ? late : prev.lateMins || 0, underMins: under || !prev ? under : prev.underMins || 0, items: prev ? prev.items || [] : [],
         payTo: { ...r.payTo || {} }, adjustments, paidAt: prev ? prev.paidAt || null : null, paidRef: prev ? prev.paidRef || "" : "" };
     };
     const note = (run, text) => ({ ...run, history: [...run.history || [], { at: (/* @__PURE__ */ new Date()).toISOString(), by: me.email, text }] });
@@ -13803,22 +13835,22 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
       const draft = run.status !== "approved";
       const upd = (patch, msg, hist) => { const nr = { ...run, ...patch }; putPay(run.id, "run", hist ? note(nr, hist) : nr, msg); };
       const updLine = (sid, patch, msg) => upd({ lines: run.lines.map((l) => l.staffId === sid ? { ...l, ...patch } : l) }, msg);
-      const totals = run.lines.reduce((a, l) => { const m = jhLineMath(l); return { gross: a.gross + m.gross, adj: a.adj + m.adj, net: a.net + m.net, paid: a.paid + (l.paidAt ? m.net : 0) }; }, { gross: 0, adj: 0, net: 0, paid: 0 });
+      const totals = run.lines.reduce((a, l) => { const m = jhLineMath(l); return { gross: a.gross + m.gross, adj: a.adj + m.adj, ded: a.ded + m.ded, net: a.net + m.net, paid: a.paid + (l.paidAt ? m.net : 0) }; }, { gross: 0, adj: 0, ded: 0, net: 0, paid: 0 });
       const missing = staff.filter((s) => s.active !== false && !run.lines.some((l) => l.staffId === s.id));
       const recount = async () => { const sales = await salesFor(run.from, run.to); upd({ lines: run.lines.map((l) => { const s = staff.find((x) => x.id === l.staffId) || { id: l.staffId, name: l.name, position: l.position }; return lineFor(s, run.from, run.to, l, sales); }) },
-        "Days, daily rates and commission updated from the schedule, staff list and sales.", "Recounted from the schedule and sales"); };
+        "Days, late/undertime, daily rates and commission updated from the schedule, staff list and sales.", "Recounted from the schedule and sales"); };
       const slip = (lines) => { const w = window.open("", "_blank"); if (!w) return setToast("Your browser blocked the payslip window. Allow pop-ups for this site and try again."); w.document.open(); w.document.write(jhSlipHtml(run, lines, settings.company || JH_DEFAULTS.company)); w.document.close(); };
       const csv = () => jhDownload(`Jumphigh payroll ${run.from} to ${run.to}.csv`, jhCsv([
-        ["Name", "Position", "Days worked", "Daily rate", "Gross", "Additions / deductions", "Net pay", "Paid by", "Account", "Paid on", "Reference"],
-        ...run.lines.map((l) => { const m = jhLineMath(l); const pt = l.payTo || {}; return [l.name, l.position, r2(l.days), r2(l.rate), m.gross, m.adj, m.net, methodLabel(pt.method), pt.accountNo || "", l.paidAt || "", l.paidRef || ""]; }),
-        ["Total", "", "", "", r2(totals.gross), r2(totals.adj), r2(totals.net), "", "", "", ""]]));
+        ["Name", "Position", "Days worked", "Daily rate", "Gross", "Additions / other lines", "Late (min)", "Late deduction", "Undertime (min)", "Undertime deduction", "Items deduction", "Net pay", "Paid by", "Account", "Paid on", "Reference"],
+        ...run.lines.map((l) => { const m = jhLineMath(l); const pt = l.payTo || {}; return [l.name, l.position, r2(l.days), r2(l.rate), m.gross, m.adj, Math.round(num(l.lateMins)), m.late, Math.round(num(l.underMins)), m.under, m.items, m.net, methodLabel(pt.method), pt.accountNo || "", l.paidAt || "", l.paidRef || ""]; }),
+        ["Total", "", "", "", r2(totals.gross), r2(totals.adj), "", "", "", "", "", r2(totals.net), "", "", "", ""]]));
       return h(React.Fragment, null,
         h("button", { className: "ps-btn ghost small", onClick: () => setOpenId(null) }, "← All payrolls"),
         h("div", { className: "jh-runhead" },
           h("div", null, h("h3", { className: "ps-h3 jh-runtitle" }, "Payroll · " + jhPeriodLabel(run.from, run.to), h("span", { className: "ps-chip " + (draft ? "warn" : "ok") }, draft ? "Draft" : "Approved")),
             h("label", { className: "jh-paydate" }, h("span", { className: "ps-muted" }, "Pay date "), h("input", { type: "date", value: run.payDate || "", onChange: (e) => upd({ payDate: e.target.value }, "Pay date saved.") }))),
           h("div", { className: "jh-totbox" }, h("span", { className: "ps-muted" }, "Total to pay out"), h("b", null, peso(totals.net)), h("span", { className: "ps-muted" }, `Paid ${peso(totals.paid)} · still to pay ${peso(r2(totals.net - totals.paid))}`))),
-        draft && h("p", { className: "ps-muted jh-hint" }, "Days worked come from the schedule: each shift counts 1 day, a half day counts ½, absent counts 0. You can type a different number. Commission comes from the POS sales each person made in these dates. Use “Add line” for overtime, bonuses, cash advances or deductions (type a minus for deductions)."),
+        draft && h("p", { className: "ps-muted jh-hint" }, "Days worked come from the schedule: each shift counts 1 day, a half day counts ½, absent counts 0. Late and undertime minutes come from the schedule too (set them on each shift) and are charged per minute. You can type different numbers. Commission comes from the POS sales each person made in these dates. Use “Add item” for things a staff member took from the store, and “Add line” for overtime, bonuses or cash advances (type a minus for deductions)."),
         draft && missing.length > 0 && h("p", { className: "ps-muted jh-hint" }, "Not in this payroll: " + missing.map((s) => s.name).join(", ") + " (no daily rate, shifts or commission in these dates). ",
           h("button", { className: "ps-linkbtn", onClick: () => upd({ lines: [...run.lines, ...missing.map((s) => lineFor(s, run.from, run.to, null, null))] }, "Added.") }, "Add them anyway")),
         h("div", { className: "jh-lines" }, run.lines.map((l) => {
@@ -13833,6 +13865,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
               draft ? h("label", null, "₱", h("input", { className: "ps-pay-num", inputMode: "decimal", value: l.rate, onChange: (e) => updLine(l.staffId, { rate: e.target.value }), onBlur: (e) => updLine(l.staffId, { rate: r2(num(e.target.value)) }, "Saved.") }), " / day") : h("span", null, peso(l.rate) + " / day"),
               h("span", null, " = "), h("b", null, peso(m.gross)),
               !num(l.rate) && h("span", { className: "ps-pay-warn" }, " No daily rate yet: set it in Staff, then “Recount”.")),
+            h(JhDeductions, { l, draft, m, cat, settings, updLine, itemOpen: itemFor === l.staffId, setItemOpen: (v) => setItemFor(v ? l.staffId : null) }),
             (l.adjustments || []).map((a) => h("div", { key: a.id, className: "jh-adj" },
               draft ? h(React.Fragment, null,
                 h("input", { className: "ps-pay-adjl", placeholder: "e.g. Overtime, Cash advance", value: a.label, onChange: (e) => updLine(l.staffId, { adjustments: l.adjustments.map((x) => x.id === a.id ? { ...x, label: e.target.value } : x) }) }),
@@ -13840,6 +13873,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
                 h("button", { className: "ps-x-small", "aria-label": "Remove line", onClick: () => updLine(l.staffId, { adjustments: l.adjustments.filter((x) => x.id !== a.id) }, "Line removed.") }, "×"))
                 : h(React.Fragment, null, h("span", null, a.label || (num(a.amount) < 0 ? "Deduction" : "Additional pay")), h("span", { className: num(a.amount) < 0 ? "jh-minus" : "" }, (num(a.amount) < 0 ? "−" : "+") + peso(Math.abs(num(a.amount))))))),
             draft && h("button", { className: "ps-linkbtn jh-addline", onClick: () => updLine(l.staffId, { adjustments: [...l.adjustments || [], { id: jhNewId(), label: "", amount: "" }] }) }, "+ Add line"),
+            m.net < 0 && h("p", { className: "ps-pay-warn" }, "Net pay is below zero. Lower an item amount here and charge the rest on the next payroll."),
             h("div", { className: "jh-payrow" },
               h("span", { className: "ps-muted" }, "Pay to: " + methodLabel(pt.method) + (pt.accountNo ? " " + (pt.method === "gcash" ? gcashPretty(pt.accountNo) : pt.accountNo) : "") + (pt.accountName ? " (" + pt.accountName + ")" : "")),
               h("span", { className: "jh-paybtns" },
@@ -13851,7 +13885,8 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
         h("div", { className: "ps-pay-tablewrap jh-sum" }, h("table", { className: "ps-pay-table jh-sumtable" },
           h("tbody", null,
             h("tr", null, h("td", null, "Gross pay"), h("td", { className: "n" }, peso(totals.gross))),
-            h("tr", null, h("td", null, "Additions and deductions"), h("td", { className: "n" }, (totals.adj < 0 ? "−" : "") + peso(Math.abs(totals.adj)))),
+            h("tr", null, h("td", null, "Other lines (commission, bonuses, minus lines)"), h("td", { className: "n" }, (totals.adj < 0 ? "−" : "") + peso(Math.abs(totals.adj)))),
+            totals.ded > 0 && h("tr", null, h("td", null, "Late, undertime and items"), h("td", { className: "n" }, "−" + peso(totals.ded))),
             h("tr", null, h("td", null, h("b", null, "Total net pay")), h("td", { className: "n" }, h("b", null, peso(totals.net))))))),
         h("div", { className: "ps-btnrow ps-pay-actions" },
           draft && h("button", { className: "ps-btn ghost", onClick: recount }, "Recount from schedule"),
@@ -13885,6 +13920,48 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
             h("span", { className: "ps-chip " + (r.status === "approved" ? paid === r.lines.length && paid ? "ok" : "" : "warn") }, r.status === "approved" ? paid === r.lines.length && paid ? "All paid" : "Approved" : "Draft"),
             h("b", { className: "jh-runnet" }, peso(net)));
         })));
+  }
+
+  /* Deductions on one payroll line: late, undertime (minutes × per-minute rate) and items taken. */
+  function JhDeductions({ l, draft, m, cat, settings, updLine, itemOpen, setItemOpen }) {
+    const h = React.createElement;
+    const mr = jhLineMinRate(l);
+    const [pickV, setPickV] = useState("");
+    const items = l.items || [];
+    const setItems = (next, msg) => updLine(l.staffId, { items: next }, msg);
+    const mins = (k, label) => h("div", { className: "jh-ded" },
+      h("span", { className: "jh-dedl" }, label),
+      draft ? h("label", null, h("input", { className: "ps-pay-num small", inputMode: "numeric", value: l[k] == null ? "" : l[k], placeholder: "0", "aria-label": label + " minutes",
+        onChange: (e) => updLine(l.staffId, { [k]: e.target.value }), onBlur: (e) => updLine(l.staffId, { [k]: Math.max(0, Math.round(num(e.target.value))) }, "Saved.") }), " min")
+        : h("span", null, jhMinsText(l[k] || 0)),
+      h("span", { className: "ps-muted" }, " × " + peso(mr) + "/min"),
+      h("b", { className: num(l[k]) > 0 ? "jh-minus" : "ps-muted" }, (num(l[k]) > 0 ? "−" : "") + peso(k === "lateMins" ? m.late : m.under)));
+    const prods = (cat && cat.products || []).filter((p) => p.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const opts = []; prods.forEach((p) => { const vs = cat.variants.filter((v) => v.product_id === p.id && v.active !== false); if (!vs.length) opts.push({ id: "p:" + p.id, label: p.name, price: num(p.price) }); vs.forEach((v) => opts.push({ id: v.id, label: [p.name, [v.color, v.size && "size " + v.size].filter(Boolean).join(" ")].filter(Boolean).join(" · "), price: v.price != null && v.price !== "" ? num(v.price) : num(p.price) })); });
+    const addItem = (o) => { setItems([...items, { id: jhNewId(), label: o ? o.label : "", price: o ? o.price : "", qty: 1 }], o ? o.label + " added." : undefined); setPickV(""); setItemOpen(false); };
+    if (!draft && !num(l.lateMins) && !num(l.underMins) && !items.length) return null;
+    return h("div", { className: "jh-deds" },
+      h("div", { className: "jh-dedhead" }, h("span", null, "Deductions"), m.ded > 0 && h("b", { className: "jh-minus" }, "−" + peso(m.ded))),
+      (draft || num(l.lateMins) > 0) && mins("lateMins", "Late"),
+      (draft || num(l.underMins) > 0) && mins("underMins", "Undertime"),
+      draft && h("div", { className: "jh-ded jh-minrate" }, h("span", { className: "ps-muted" }, "Per-minute rate ₱"),
+        h("input", { className: "ps-pay-num small", inputMode: "decimal", value: l.minRate == null ? "" : l.minRate, placeholder: String(jhMinRate(l.rate, settings)), "aria-label": "Per-minute rate",
+          onChange: (e) => updLine(l.staffId, { minRate: e.target.value }), onBlur: (e) => updLine(l.staffId, { minRate: e.target.value === "" ? jhMinRate(l.rate, settings) : r2(num(e.target.value)) }, "Saved.") }),
+        h("span", { className: "ps-muted" }, " (daily rate ÷ " + jhPaidHours(settings) + " h ÷ 60)")),
+      items.map((it) => { const q = it.qty === "" || it.qty == null ? 1 : num(it.qty); return h("div", { key: it.id, className: "jh-ded jh-item" },
+        draft ? h(React.Fragment, null,
+          h("input", { className: "ps-pay-adjl", placeholder: "Item, e.g. Socks", value: it.label, "aria-label": "Item", onChange: (e) => setItems(items.map((x) => x.id === it.id ? { ...x, label: e.target.value } : x)) }),
+          h("label", { className: "jh-itemq" }, "×", h("input", { className: "ps-pay-num tiny", inputMode: "numeric", value: it.qty, "aria-label": "Quantity", onChange: (e) => setItems(items.map((x) => x.id === it.id ? { ...x, qty: e.target.value } : x)), onBlur: () => setItems(items.map((x) => x.id === it.id ? { ...x, qty: Math.max(1, Math.round(num(x.qty) || 1)) } : x), "Saved.") })),
+          h("label", null, "₱", h("input", { className: "ps-pay-num", inputMode: "decimal", placeholder: "0", value: it.price, "aria-label": "Price", onChange: (e) => setItems(items.map((x) => x.id === it.id ? { ...x, price: e.target.value } : x)), onBlur: () => setItems(items.map((x) => x.id === it.id ? { ...x, price: r2(num(x.price)) } : x), "Saved.") })),
+          h("b", { className: "jh-minus" }, "−" + peso(num(it.price) * q)),
+          h("button", { className: "ps-x-small", "aria-label": "Remove item", onClick: () => setItems(items.filter((x) => x.id !== it.id), "Item removed.") }, "×"))
+          : h(React.Fragment, null, h("span", { className: "jh-dedl" }, "Item: " + (it.label || "Item") + (q !== 1 ? " × " + q : "")), h("b", { className: "jh-minus" }, "−" + peso(num(it.price) * q)))); }),
+      draft && (itemOpen
+        ? h("div", { className: "jh-ded jh-itempick" },
+          h("select", { value: pickV, autoFocus: true, "aria-label": "Pick an item", onChange: (e) => { const v = e.target.value; if (!v) return; addItem(v === "other" ? null : opts.find((o) => o.id === v)); } },
+            h("option", { value: "" }, "Pick a product…"), opts.map((o) => h("option", { key: o.id, value: o.id }, o.label + " · " + peso(o.price))), h("option", { value: "other" }, "Something else (type it)")),
+          h("button", { className: "ps-linkbtn", onClick: () => setItemOpen(false) }, "Cancel"))
+        : h("button", { className: "ps-linkbtn jh-addline", onClick: () => setItemOpen(true) }, "+ Add item taken")));
   }
 
   function JhPaidButton({ onPaid }) {
@@ -13985,6 +14062,31 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
   jhDemo.pos = jhDemoPos;
   var jhPos = () => jhApi().pos || jhDemoPos;
   var jhErrText = (e) => String((e && e.message) || "check your connection").replace(/^.*?ERROR:\s*/, "");
+  /* Product photos (added 4 Dec 2026): shrunk in the browser to ≤1000 px JPEG, then stored in the
+     public "jh-photos" bucket (only Jumphigh managers can upload). The preview keeps them as data: links. */
+  var jhShrinkPhoto = (file) => new Promise((ok, bad) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1000 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob((b) => b ? ok(b) : bad(new Error("That picture couldn't be read.")), "image/jpeg", 0.85);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); bad(new Error("That file isn't a picture this browser can open. Try a JPG or PNG.")); };
+    img.src = url;
+  });
+  var jhUploadPhoto = async (file) => {
+    const blob = await jhShrinkPhoto(file);
+    const api = jhApi();
+    if (api.uploadPhoto) return api.uploadPhoto(blob);
+    return await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
+  };
+  function JhThumb({ src, size, alt }) {
+    const h = React.createElement;
+    return src ? h("img", { className: "jh-thumb", src, alt: alt || "", loading: "lazy", style: size ? { width: size, height: size } : null })
+      : h("span", { className: "jh-thumb none", style: size ? { width: size, height: size } : null, "aria-hidden": "true" }, "👟");
+  }
 
   var jhSlipPrint = (s, sellerName, company) => {
     const rows = (s.items || []).map((it) => `<tr><td>${it.qty} × ${jhEsc(jhItemLabel(it))}${num(it.disc) ? `<br><small>less ${peso(it.disc)}</small>` : ""}</td><td class="n">${peso(num(it.price) * it.qty - num(it.disc))}</td></tr>`).join("");
@@ -14006,21 +14108,24 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
   /* Pick colour + size for one product. */
   function JhPickVariant({ product, variants, inCart, add, close }) {
     const h = React.createElement;
+    const picked = variants.reduce((a, v) => a + (inCart[v.id] || 0), 0);
     const colors = [...new Set(variants.map((v) => v.color))];
     const [color, setColor] = useState(colors[0] || "");
     const sizes = variants.filter((v) => v.color === color);
     return h("div", { className: "ps-overlay", onClick: (e) => e.target === e.currentTarget && close() },
       h("div", { className: "ps-modal jh-pick", role: "dialog", "aria-modal": "true" },
+        product.photo && h("img", { className: "jh-pickphoto", src: product.photo, alt: "" }),
         h("h2", { className: "ps-h2" }, product.name),
         h("p", { className: "ps-muted" }, [product.brand, peso(product.price)].filter(Boolean).join(" · ")),
         colors.length > 1 && h("div", { className: "jh-pick-colors" }, colors.map((c) => h("button", { key: c, className: "jh-pill" + (c === color ? " on" : ""), onClick: () => setColor(c) }, c || "No colour"))),
         h("div", { className: "jh-pick-sizes" }, sizes.map((v) => {
           const left = num(v.stock) - (inCart[v.id] || 0);
-          return h("button", { key: v.id, className: "jh-size" + (left <= 0 ? " out" : ""), onClick: () => { add(v); close(); } },
+          return h("button", { key: v.id, className: "jh-size" + (left <= 0 ? " out" : "") + (inCart[v.id] ? " added" : ""), onClick: () => add(v) },
+            inCart[v.id] ? h("span", { className: "jh-sizebadge" }, inCart[v.id]) : null,
             h("b", null, v.size || "One size"), h("small", null, left <= 0 ? "0 left" : left + " left"));
         })),
-        h("p", { className: "ps-muted jh-hint" }, "Tap a size to add it. Sizes showing 0 can still be sold if the pair is really there; fix the stock in Products later."),
-        h("div", { className: "ps-btnrow end" }, h("button", { className: "ps-btn ghost", onClick: close }, "Close"))));
+        h("p", { className: "ps-muted jh-hint" }, "Tap a size to add it; tap again (or another size or colour) to add more pairs. Sizes showing 0 can still be sold if the pair is really there; fix the stock in Products later."),
+        h("div", { className: "ps-btnrow end" }, h("button", { className: "ps-btn", onClick: close }, picked ? `Done · ${picked} in this sale` : "Close"))));
   }
 
   function JhPayModal({ total, onDone, close, busy }) {
@@ -14068,11 +14173,25 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
     const vOf = (pid) => cat.variants.filter((v) => v.product_id === pid && v.active !== false).sort((a, b) => (a.sort || 0) - (b.sort || 0));
     const shown = products.filter((p) => !q.trim() || [p.name, p.brand, p.category].join(" ").toLowerCase().includes(q.trim().toLowerCase()));
     const inCart = {}; cart.forEach((l) => { inCart[l.variantId] = (inCart[l.variantId] || 0) + num(l.qty); });
-    const add = (p, v) => setCart((c) => {
-      const ex = c.find((l) => l.variantId === v.id);
-      if (ex) return c.map((l) => l.variantId === v.id ? { ...l, qty: num(l.qty) + 1 } : l);
-      return [...c, { variantId: v.id, name: p.name, color: v.color, size: v.size, price: v.price != null && v.price !== "" ? num(v.price) : num(p.price), qty: 1, disc: "" }];
-    });
+    const add = (p, v) => {
+      setCart((c) => {
+        const ex = c.find((l) => l.variantId === v.id);
+        if (ex) return c.map((l) => l.variantId === v.id ? { ...l, qty: num(l.qty) + 1 } : l);
+        return [...c, { variantId: v.id, name: p.name, photo: p.photo || "", color: v.color, size: v.size, price: v.price != null && v.price !== "" ? num(v.price) : num(p.price), qty: 1, disc: "" }];
+      });
+      setFlash(v.id); setTimeout(() => setFlash((x) => x === v.id ? null : x), 900);
+    };
+    const [flash, setFlash] = useState(null);
+    /* On phones the cart sits under the shoes: a bar at the bottom shows what's in the sale. */
+    const cartRef = useRef(null), searchRef = useRef(null);
+    const [cartSeen, setCartSeen] = useState(true);
+    useEffect(() => {
+      const el = cartRef.current; if (!el || typeof IntersectionObserver === "undefined") return;
+      const io = new IntersectionObserver((es) => setCartSeen(es[0].isIntersecting), { threshold: 0.05 });
+      io.observe(el); return () => io.disconnect();
+    }, []);
+    const pairs = cart.reduce((a, l) => a + Math.max(1, Math.floor(num(l.qty))), 0);
+    const pidIn = {}; cart.forEach((l) => { const v = cat.variants.find((x) => x.id === l.variantId); if (v) pidIn[v.product_id] = (pidIn[v.product_id] || 0) + num(l.qty); });
     const sub = r2(cart.reduce((a, l) => a + l.price * num(l.qty), 0));
     const idisc = r2(cart.reduce((a, l) => a + Math.min(num(l.disc), l.price * num(l.qty)), 0));
     const sdisc = r2(Math.min(saleDisc.pct ? (sub - idisc) * num(saleDisc.v) / 100 : num(saleDisc.v), sub - idisc));
@@ -14092,21 +14211,25 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
     const lowAt = num(settings.lowStock || 2);
     return h("div", { className: "jh-sell" },
       h("div", { className: "jh-prodside" },
-        h("input", { className: "jh-search", placeholder: "Search shoes…", value: q, onChange: (e) => setQ(e.target.value) }),
+        h("input", { ref: searchRef, className: "jh-search", placeholder: "Search shoes…", value: q, onChange: (e) => setQ(e.target.value) }),
         !products.length ? h("div", { className: "ps-pay-locked" }, h("b", null, "No products yet."), h("p", null, admin ? "Add your shoes in the Products tab (sizes, colours and stock), then sell them here." : "Your manager hasn't added products yet."))
           : h("div", { className: "jh-prods" }, shown.map((p) => {
             const vs = vOf(p.id); const st = vs.reduce((a, v) => a + num(v.stock), 0);
-            return h("button", { key: p.id, className: "jh-prod", onClick: () => vs.length === 1 ? add(p, vs[0]) : setPick(p.id), disabled: !vs.length },
+            const flashed = vs.some((v) => v.id === flash);
+            return h("button", { key: p.id, className: "jh-prod" + (p.photo ? " hasphoto" : "") + (pidIn[p.id] ? " incart" : "") + (flashed ? " flash" : ""), onClick: () => vs.length === 1 ? add(p, vs[0]) : setPick(p.id), disabled: !vs.length },
+              p.photo && h("img", { className: "jh-prodimg", src: p.photo, alt: "", loading: "lazy" }),
+              pidIn[p.id] ? h("span", { className: "jh-incart" }, pidIn[p.id] + " in sale") : null,
               h("b", null, p.name), p.brand && h("small", null, p.brand), h("span", { className: "jh-prodprice" }, peso(p.price)),
               h("small", { className: st <= lowAt ? "jh-low" : "" }, vs.length ? st + " in stock" : "No sizes yet"));
           }), !shown.length && h("p", { className: "ps-muted" }, "Nothing matches “" + q + "”."))),
-      h("div", { className: "jh-cart" },
-        h("h3", { className: "ps-h3" }, "Current sale"),
+      h("div", { className: "jh-cart", ref: cartRef },
+        h("h3", { className: "ps-h3" }, "Current sale", pairs > 0 && h("span", { className: "ps-muted jh-pairs" }, ` · ${pairs} item${pairs === 1 ? "" : "s"}`)),
         !cart.length ? h("p", { className: "ps-muted" }, "Tap a shoe to add it.") : h("div", { className: "jh-lines2" }, cart.map((l) => {
           const v = cat.variants.find((x) => x.id === l.variantId);
           const over = v && num(l.qty) > num(v.stock);
-          return h("div", { key: l.variantId, className: "jh-cl" },
-            h("div", { className: "jh-cl-top" }, h("span", null, h("b", null, l.name), h("small", null, [l.color, l.size && "size " + l.size].filter(Boolean).join(" · "))),
+          const lp = l.photo || ((cat.products.find((p) => v && p.id === v.product_id) || {}).photo) || "";
+          return h("div", { key: l.variantId, className: "jh-cl" + (flash === l.variantId ? " flash" : "") },
+            h("div", { className: "jh-cl-top" }, lp ? h("img", { className: "jh-clphoto", src: lp, alt: "" }) : null, h("span", { className: "jh-cl-name" }, h("b", null, l.name), h("small", null, [l.color, l.size && "size " + l.size].filter(Boolean).join(" · "))),
               h("button", { className: "ps-x-small", "aria-label": "Remove", onClick: () => setCart(cart.filter((x) => x.variantId !== l.variantId)) }, "×")),
             h("div", { className: "jh-cl-row" },
               h("span", { className: "jh-qty" },
@@ -14118,6 +14241,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
               h("b", { className: "jh-cl-amt" }, peso(l.price * num(l.qty) - Math.min(num(l.disc), l.price * num(l.qty))))),
             over && h("small", { className: "jh-low" }, `Only ${Math.max(0, num(v.stock))} in stock.`));
         })),
+        cart.length > 0 && h("button", { className: "ps-linkbtn jh-addmore", onClick: () => { const el = searchRef.current; if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); setTimeout(() => el.focus({ preventScroll: true }), 300); } } }, "+ Add another item"),
         cart.length > 0 && h("div", { className: "jh-cartfoot" },
           h("div", { className: "jh-sumrow" }, h("span", null, "Subtotal"), h("span", null, peso(sub))),
           idisc > 0 && h("div", { className: "jh-sumrow" }, h("span", null, "Item discounts"), h("span", null, "−" + peso(idisc))),
@@ -14132,6 +14256,8 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
           h("div", { className: "ps-btnrow" },
             h("button", { className: "ps-btn ghost", onClick: () => { setCart([]); setSaleDisc({ v: "", pct: false }); } }, "Clear"),
             h("button", { className: "ps-btn jh-paybtn", onClick: () => setPaying(true) }, "Pay " + peso(total))))),
+      cart.length > 0 && !cartSeen && !paying && !pick && h("button", { className: "jh-cartbar", onClick: () => cartRef.current && cartRef.current.scrollIntoView({ behavior: "smooth", block: "start" }) },
+        h("span", null, `${pairs} item${pairs === 1 ? "" : "s"} in this sale`), h("b", null, peso(total)), h("span", { className: "jh-cartbar-go" }, "View sale ↓")),
       pick && h(JhPickVariant, { product: products.find((p) => p.id === pick), variants: vOf(pick), inCart, add: (v) => add(products.find((p) => p.id === pick), v), close: () => setPick(null) }),
       paying && h(JhPayModal, { total, busy, onDone: finish, close: () => setPaying(false) }),
       done && h("div", { className: "ps-overlay", onClick: (e) => e.target === e.currentTarget && setDone(null) },
@@ -14298,6 +14424,16 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
   function JhProductForm({ p, variants, save, close }) {
     const h = React.createElement;
     const live = variants.filter((v) => v.active !== false);
+    const [photo, setPhoto] = useState(p.photo || "");
+    const [upl, setUpl] = useState(false);
+    const fileRef = useRef(null);
+    const pickPhoto = async (e) => {
+      const file = e.target.files && e.target.files[0]; e.target.value = "";
+      if (!file) return;
+      setUpl(true); setErr("");
+      try { setPhoto(await jhUploadPhoto(file)); } catch (x) { setErr("The photo didn't upload: " + jhErrText(x)); }
+      setUpl(false);
+    };
     const [f, setF] = useState({ name: p.name || "", brand: p.brand || "", category: p.category || "", price: p.price != null ? String(p.price) : "",
       colors: [...new Set(live.map((v) => v.color))].join(", "), sizes: [...new Set(live.map((v) => v.size))].join(", "), active: p.active !== false });
     const [stock, setStock] = useState(() => { const o = {}; variants.forEach((v) => { o[v.color + "|" + v.size] = String(v.stock); }); return o; });
@@ -14307,6 +14443,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
     const sizes = list(f.sizes).length ? list(f.sizes) : [""];
     const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
     const go = () => {
+      if (upl) return setErr("Wait for the photo to finish uploading.");
       if (!f.name.trim()) return setErr("Type the product name.");
       if (!(num(f.price) > 0)) return setErr("Type the selling price.");
       setErr("");
@@ -14322,9 +14459,19 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
         out.push(row);
       }));
       variants.forEach((v) => { if (!out.some((o) => o.id === v.id) && v.active !== false) out.push({ id: v.id, product_id: pid, color: v.color, size: v.size, active: false, sort: 999 }); });
-      save({ id: pid, name: f.name.trim(), brand: f.brand.trim() || null, category: f.category.trim() || null, price: r2(num(f.price)), active: f.active, sort: p.sort || 0 }, out);
+      save({ id: pid, name: f.name.trim(), brand: f.brand.trim() || null, category: f.category.trim() || null, price: r2(num(f.price)), photo: photo || null, active: f.active, sort: p.sort || 0 }, out);
     };
     return h("div", { className: "ps-pay-form jh-form" },
+      h("div", { className: "jh-photofield" },
+        h("button", { type: "button", className: "jh-photobox", onClick: () => fileRef.current && fileRef.current.click(), disabled: upl, "aria-label": photo ? "Change photo" : "Add photo" },
+          photo ? h("img", { src: photo, alt: "" }) : h("span", null, upl ? "Uploading…" : "+ Photo")),
+        h("div", { className: "jh-photobtns" },
+          h("b", null, "Product photo"),
+          h("span", { className: "ps-muted" }, upl ? "Uploading…" : "Shown on the Sell screen so staff find the right shoe fast."),
+          h("span", { className: "ps-btnrow" },
+            h("button", { type: "button", className: "ps-btn ghost small", disabled: upl, onClick: () => fileRef.current && fileRef.current.click() }, photo ? "Change photo" : "Add photo"),
+            photo && h("button", { type: "button", className: "ps-btn ghost small", disabled: upl, onClick: () => setPhoto("") }, "Remove"))),
+        h("input", { ref: fileRef, type: "file", accept: "image/*", style: { display: "none" }, onChange: pickPhoto })),
       h("div", { className: "ps-fields" },
         h("label", { className: "ps-field" }, h("span", null, "Product name"), h("input", { value: f.name, placeholder: "e.g. Air Runner 2", onChange: set("name"), autoFocus: !p.name })),
         h("label", { className: "ps-field" }, h("span", null, "Selling price (₱)"), h("input", { inputMode: "decimal", value: f.price, onChange: set("price") })),
@@ -14369,6 +14516,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
           const vs = vOf(p.id); const st = vs.reduce((a, v) => a + num(v.stock), 0); const low = vs.filter((v) => num(v.stock) <= lowAt);
           return h("div", { key: p.id, className: "ps-pay-person" },
             h("div", { className: "ps-pay-row" },
+              h(JhThumb, { src: p.photo, size: 52, alt: p.name }),
               h("span", { className: "ps-pay-who" }, h("b", null, p.name, p.active === false && h("span", { className: "ps-chip jh-chip" }, "Hidden")),
                 h("span", { className: "ps-muted" }, [p.brand, p.category, peso(p.price), `${st} pairs in ${vs.length} size${vs.length === 1 ? "" : "s"}/colour${vs.length === 1 ? "" : "s"}`].filter(Boolean).join(" · ")),
                 low.length > 0 && h("span", { className: "jh-low" }, "Low: " + low.map((v) => [v.color, v.size].filter(Boolean).join(" ") + " (" + v.stock + ")").join(", "))),
@@ -14463,7 +14611,7 @@ html.ps-theming .ps-theme-knob,html.ps-theming .ps-theme-ic{transition:transform
         : cur === "sell" ? h(JhSell, { cat, setCat, staff, me: st.me, admin, settings, setToast })
         : cur === "sales" ? h(JhSales, { admin, staff, rates, settings, setToast, setCat })
         : cur === "products" ? h(JhProducts, { cat, setCat, settings, setToast })
-        : cur === "payroll" ? h(JhPayroll, { ...shared, runs, me: st.me })
+        : cur === "payroll" ? h(JhPayroll, { ...shared, runs, me: st.me, cat })
         : h(JhStaff, { ...shared, members, myEmail: st.me.email, saveMember, dropMember }));
   }
 
@@ -14720,6 +14868,43 @@ button.jh-shift:hover{border-color:var(--accent)}
 .jh-sa-right{display:flex;align-items:center;gap:10px}
 .jh-sa-main{margin:0 auto}
 .jh .ps-linkbtn{background:none;border:0;color:var(--accent);cursor:pointer;padding:0;font-weight:600}
+/* Product photos, multi-item sale helpers, payroll deductions (4 Dec 2026) */
+.jh-prod{position:relative}
+.jh-prod.hasphoto{padding-top:8px}
+.jh-prodimg{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px;background:#fff;margin-bottom:6px}
+.jh-prod.incart{border-color:var(--accent)}
+.jh-incart{position:absolute;top:6px;right:6px;background:var(--accent);color:#0B0B0B;font-weight:800;font-size:11px;border-radius:999px;padding:2px 8px;z-index:1}
+.jh-prod.flash,.jh-cl.flash{animation:jhFlash .8s ease}
+@keyframes jhFlash{0%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 0 transparent}}
+.jh-size{position:relative}
+.jh-size.added{border-color:var(--accent)}
+.jh-sizebadge{position:absolute;top:-7px;right:-7px;min-width:20px;height:20px;border-radius:999px;background:var(--accent);color:#0B0B0B;font-weight:800;font-size:11px;display:flex;align-items:center;justify-content:center;padding:0 5px}
+.jh-pickphoto{width:100%;max-height:220px;object-fit:contain;border-radius:10px;background:#fff;margin-bottom:10px}
+.jh-cl-top{align-items:flex-start}
+.jh-cl-name{flex:1;min-width:0}
+.jh-clphoto{width:40px;height:40px;object-fit:cover;border-radius:6px;background:#fff;flex:none}
+.jh-pairs{font-size:13px;font-weight:500}
+.jh-addmore{display:block;margin:10px 0 2px}
+.jh-cartbar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:50;display:none;align-items:center;gap:10px;justify-content:space-between;background:var(--accent);color:#0B0B0B;border:0;border-radius:14px;padding:12px 16px;font:inherit;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.45);cursor:pointer}
+.jh-cartbar b{font-size:16px}
+.jh-cartbar-go{font-weight:800}
+@media (max-width:900px){.jh-cartbar{display:flex}}
+.jh-thumb{width:52px;height:52px;object-fit:cover;border-radius:8px;background:#fff;flex:none}
+.jh-thumb.none{display:inline-flex;align-items:center;justify-content:center;background:#151515;border:1px solid var(--line);font-size:22px}
+.jh-photofield{display:flex;gap:14px;align-items:center;margin-bottom:12px}
+.jh-photobox{width:110px;height:110px;flex:none;border:1px dashed var(--line);border-radius:12px;background:#111;color:var(--muted);font:inherit;font-weight:600;cursor:pointer;overflow:hidden;padding:0}
+.jh-photobox img{width:100%;height:100%;object-fit:cover;background:#fff;display:block}
+.jh-photobtns{display:flex;flex-direction:column;gap:4px;min-width:0}
+.jh-photobtns .ps-btnrow{margin:4px 0 0}
+.jh-st.late{background:color-mix(in srgb,var(--late) 14%,var(--card));color:var(--late)}
+.jh-deds{margin:8px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:10px}
+.jh-dedhead{display:flex;justify-content:space-between;font-weight:700;font-size:13px;margin-bottom:4px}
+.jh-ded{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0;font-size:14px}
+.jh-ded > b{margin-left:auto;font-variant-numeric:tabular-nums}
+.jh-dedl{min-width:84px}
+.jh-minrate{font-size:12.5px}
+.jh-itemq{display:inline-flex;align-items:center;gap:4px}
+.jh-itempick select{border:1px solid var(--line);border-radius:8px;padding:7px 8px;max-width:100%}
 @media (max-width:640px){
   .jh{padding:18px 14px 24px;border-radius:14px}
   .jh-totbox{align-items:flex-start;width:100%}
@@ -15097,6 +15282,13 @@ if (sb) {
         const { error } = await sb.from("jh_members").delete().eq("email", String(email).toLowerCase());
         if (error) throw error;
       }
+    },
+    /* Product photos: public "jh-photos" bucket; only Jumphigh managers can upload (storage policy). */
+    uploadPhoto: async (blob) => {
+      const path = `products/${new Date().toISOString().slice(0, 10)}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.jpg`;
+      const { error } = await sb.storage.from("jh-photos").upload(path, blob, { contentType: "image/jpeg", cacheControl: "31536000", upsert: false });
+      if (error) throw new Error(/bucket/i.test(error.message || "") ? "The jh-photos storage bucket isn't set up yet." : (error.message || "upload failed"));
+      return sb.storage.from("jh-photos").getPublicUrl(path).data.publicUrl;
     },
     /* POS: products/stock are read by every Jumphigh login; sales, returns and cash
        counts only go through the jh_* database functions (they check who you are). */
